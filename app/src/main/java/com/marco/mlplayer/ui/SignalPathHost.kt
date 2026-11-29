@@ -109,7 +109,7 @@ fun SignalPathHost(env: AppEnv, onDismiss: () -> Unit) {
         internalDirectFailure = lw.failure,
         bypassRequested = outputs.bitPerfect,
         wireBits = usb.activeWireBits(),
-        parametricEqActive = env.settings.dsp.let { it.master && it.eq && it.eqMode != com.marco.mlplayer.audio.DspSettings.EQ_GRAPHIC && it.peq.any { b -> b.on } },
+        parametricEqActive = env.settings.dsp.let { if (it.autoEqOn) it.forAutoEq() else it }.let { it.master && it.eq && it.eqMode != com.marco.mlplayer.audio.DspSettings.EQ_GRAPHIC && it.peq.any { b -> b.on } },
     )
     val report = evaluateSignalPath(input)
     val needsPermission = usbDev != null && outputs.usbWanted && !outputs.usbDacReady()

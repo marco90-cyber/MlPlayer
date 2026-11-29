@@ -524,7 +524,7 @@ class ProcessingAudioSink(
     private fun buildReport(
         input: Format, out: Format, raw: Boolean, bitPerfect: Boolean, bpReal: Boolean, resampled: Boolean, note: String,
     ): com.marco.mlplayer.audio.direct.PathReport {
-        val s = outputs.dspSettings
+        val s = outputs.dspSettings.let { if (it.autoEqOn) it.forAutoEq() else it }
         val info = processor.info
         val dspOn = active && info.active
         val am = outputs.audioManager
