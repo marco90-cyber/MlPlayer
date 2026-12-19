@@ -94,6 +94,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("androidx.car.app:app:1.4.0")
     // colore principale della copertina (tema dai colori del brano)
     implementation("androidx.palette:palette-ktx:1.0.0")
     // lettura e scrittura dei tag nei file (LGPL)

@@ -92,6 +92,8 @@ class Settings(context: Context) {
 
     // Testi
     /** Dimensione del testo nella pagina Testo (0,7 .. 1,6). */
+    /** Animazione del testo: 0 = classico, 1 = Flow, 2 = Halo, 3 = Letter Motion. */
+    var lyricsStyle by IntPref(sp, "lyrics_style", 0)
     var lyricsScale by FloatPref(sp, "lyrics_scale", 1f)
     var lyricsTranslate by BoolPref(sp, "lyrics_translate", false)
     var lyricsRomanize by BoolPref(sp, "lyrics_romanize", false)
@@ -150,11 +152,23 @@ class Settings(context: Context) {
 
     var onDspChanged: ((DspSettings) -> Unit)? = null
 
+    /** Un equalizzatore per ogni uscita audio (vedi [com.marco.mlplayer.audio.DeviceEqSwitcher]). */
+    val eqProfiles = com.marco.mlplayer.audio.DeviceEqProfiles(
+        { sp.getString(it, null) },
+        { k, v -> sp.edit().putString(k, v).apply() },
+    )
+
+    /** Applica l'equalizzatore indicato da [eqProfiles] (null = resta quello che c'è). */
+    fun applyDsp(v: DspSettings?) {
+        if (v != null && v != dspState) dsp = v
+    }
+
     var dsp: DspSettings
         get() = dspState
         set(v) {
             dspState = v
             sp.edit().putString("dsp", v.toJson().toString()).apply()
+            eqProfiles.remember(v)
             onDspChanged?.invoke(v)
         }
 

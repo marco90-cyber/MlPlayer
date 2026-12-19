@@ -1,8 +1,9 @@
 package com.marco.mlplayer.ui.eq
 
 import com.marco.mlplayer.ui.AppEnv
-import com.marco.mlplayer.ui.Knob
 import com.marco.mlplayer.ui.Overlay
+import com.marco.mlplayer.ui.Knob
+import com.marco.mlplayer.util.khz
 
 import android.net.Uri
 import androidx.compose.animation.core.animateDpAsState
@@ -72,7 +73,6 @@ import com.marco.mlplayer.audio.Modes
 import com.marco.mlplayer.audio.PresetText
 import com.marco.mlplayer.audio.ReplayGain
 import com.marco.mlplayer.util.AppLog
-import com.marco.mlplayer.util.khz
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -158,6 +158,7 @@ fun EqPanel(env: AppEnv, appName: String, header: @Composable () -> Unit = {}) {
             }
             MlSwitch(s.master) { on -> env.feedback.tapScreen(); settings.updateDsp { it.copy(master = on) } }
         }
+        DeviceProfileRow(env)
         // curva fissata: resta sopra l'elenco; scorrendo si riduce a una striscia, toccandola torna grande
         val listState = rememberLazyListState()
         val pinned = settings.curvePinned
