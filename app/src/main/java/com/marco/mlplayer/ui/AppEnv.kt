@@ -121,6 +121,7 @@ class AppEnv(val app: MLPlayerApp) {
 
     /** Finestra con l'avanzamento della scansione (dopo aver scelto una cartella). */
     var showScanDialog by mutableStateOf(false)
+    var autoMixDurationDialog by mutableStateOf(false)
 
     /** Messaggio breve in basso (Snackbar). */
     var message by mutableStateOf<String?>(null)

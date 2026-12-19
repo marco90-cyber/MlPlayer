@@ -241,13 +241,30 @@ fun AppEnv.folderActionScreen(uri: String): MenuScreen = MenuScreen(folderName(u
 
 fun AppEnv.playbackScreen(): MenuScreen = MenuScreen("Riproduzione") {
     val repeatLabels = listOf("No", "Tutto", "Brano")
-    listOf(
+    listOfNotNull(
         toggleItem("Mescola", engine.shuffleOn) { engine.toggleShuffle() },
         MenuItem("Ripeti", value = repeatLabels[engine.repeatMode.coerceIn(0, 2)]) { engine.cycleRepeat() },
         toggleItem(
             "Uscita adattiva", settings.adaptiveOutput,
             sub = "Bit e kHz si adattano a DAC o casse · dal prossimo brano"
         ) { engine.setAdaptiveOutput(it) },
+        toggleItem(
+            "AutoMix", settings.autoMix,
+            sub = "I brani si sovrappongono, a ritmo se i tempi sono vicini · attivandolo si spengono Uscita diretta, USB esclusiva, bit-perfect e ripetizione del brano, e viceversa"
+        ) { engine.setAutoMix(it) },
+        if (settings.autoMix) toggleItem(
+            "Modalità DJ", settings.autoMixDj,
+            sub = "Passaggi a tempo di 64, 32 o 16 battute come nelle Extended Mix, BPM adattati fino al 20%, tonalità ignorata"
+        ) { settings.autoMixDj = it } else null,
+        if (settings.autoMix) MenuItem(
+            "Durata del passaggio",
+            sub = if (settings.autoMixDj) "In modalità DJ vale solo per le dissolvenze senza ritmo" else null,
+            value = autoMixDurationLabel(settings.autoMixSeconds),
+        ) { autoMixDurationDialog = true } else null,
+        if (settings.autoMix) toggleItem(
+            "Scambio dei bassi", settings.autoMixBassSwap,
+            sub = "Passa i bassi da un brano all'altro sul tempo, così le due linee di basso non si sommano"
+        ) { settings.autoMixBassSwap = it } else null,
         MenuItem("Equalizzatore", chevron = true) { tab = Tab.Eq },
         MenuItem("Uscita audio", chevron = true) { overlay = Overlay.Output },
         MenuItem(

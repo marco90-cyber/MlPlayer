@@ -2,6 +2,7 @@ package com.marco.mlplayer.audio
 
 import android.os.Handler
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import kotlin.math.PI
@@ -26,6 +27,32 @@ class FadingPlayer(
     private val handler = Handler(exo.applicationLooper)
     private var fade = 1f
     private var job: Runnable? = null
+
+    /** Chiamata prima di un salto o di una coda nuova: AutoMix chiude il passaggio in corso. */
+    var onUserSeek: () -> Unit = {}
+
+    /** Ferma la dissolvenza senza toccare il volume (quando questo player diventa o smette di essere quello attivo). */
+    fun resetFade() {
+        cancel()
+        fade = 1f
+    }
+
+    /** True mentre un nostro play() sta avviando il player (la dissolvenza la gestiamo noi). */
+    private var inOwnCall = false
+
+    init {
+        // Se la riproduzione parte senza passare da qui (es. si sceglie un brano dalla lista) dopo una pausa
+        // il volume potrebbe essere rimasto a zero: si sentirebbe il silenzio con i VU meter in movimento.
+        exo.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady && !inOwnCall && (fade < 1f || job != null)) {
+                    cancel()
+                    fade = 1f
+                    refreshVolume()
+                }
+            }
+        })
+    }
 
     /** True mentre il volume scende prima di una pausa (il player risulta ancora in riproduzione). */
     var pausing = false
@@ -94,11 +121,17 @@ class FadingPlayer(
     }
 
     override fun play() {
-        if (!enabled()) { direct(); super.play(); return }
+        if (!enabled()) {
+            direct()
+            inOwnCall = true
+            try { super.play() } finally { inOwnCall = false }
+            return
+        }
         pausing = false
         val resuming = !exo.playWhenReady
         if (resuming) { cancel(); fade = 0f; refreshVolume() }
-        super.play()
+        inOwnCall = true
+        try { super.play() } finally { inOwnCall = false }
         if (resuming) fadeInWhenReady(FADE_IN_MS) else ramp(1f, FADE_IN_MS)
     }
 
@@ -115,7 +148,18 @@ class FadingPlayer(
         if (playWhenReady) play() else pause()
     }
 
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
+        onUserSeek()
+        super.setMediaItems(mediaItems, startIndex, startPositionMs)
+    }
+
+    override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
+        onUserSeek()
+        super.setMediaItems(mediaItems, resetPosition)
+    }
+
     private fun fadedSeek(action: () -> Unit) {
+        onUserSeek()
         if (!enabled() || !exo.isPlaying) {
             if (!enabled()) direct()
             action()

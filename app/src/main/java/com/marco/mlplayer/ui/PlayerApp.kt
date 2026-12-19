@@ -188,6 +188,7 @@ fun PlayerApp(env: AppEnv) {
 
                 if (env.showQueue) QueueSheet(env)
                 if (env.showScanDialog) ScanDialog(env)
+                if (env.autoMixDurationDialog) AutoMixDurationDialog(env)
                 if (env.showTrackMenu && env.engine.currentTrack != null) TrackMenuSheet(env)
 
                 // messaggi brevi (salvataggi, permessi)

@@ -125,6 +125,7 @@ class DirectOutputs(context: Context, private val settings: Settings) {
 
     fun setUsbExclusive(on: Boolean) {
         settings.usbExclusive = on
+        if (on) settings.autoMix = false
         usb.setWanted(on)
         if (on) ensureUsbPermission()
         AppLog.i("Uscita", "USB esclusiva ${if (on) "attivata" else "disattivata"} (vale dal prossimo brano)")
@@ -132,11 +133,13 @@ class DirectOutputs(context: Context, private val settings: Settings) {
 
     fun setDirectOutput(on: Boolean) {
         settings.directOutput = on
+        if (on) settings.autoMix = false
         AppLog.i("Uscita", "Uscita diretta ${if (on) "attivata" else "disattivata"} (vale dal prossimo brano)")
     }
 
     fun setBitPerfect(on: Boolean) {
         settings.bitPerfect = on
+        if (on) settings.autoMix = false
         usbBitPerfect.setEnabled(on)
         AppLog.i("Uscita", "Bit-perfect ${if (on) "attivato" else "disattivato"} (vale dal prossimo brano)")
     }

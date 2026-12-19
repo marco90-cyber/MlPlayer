@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
@@ -95,6 +96,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.car.app:app:1.4.0")
+    // analisi dei brani di AutoMix salvata su disco
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     // colore principale della copertina (tema dai colori del brano)
     implementation("androidx.palette:palette-ktx:1.0.0")
     // lettura e scrittura dei tag nei file (LGPL)

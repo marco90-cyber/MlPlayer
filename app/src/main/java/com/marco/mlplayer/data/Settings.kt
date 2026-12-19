@@ -142,6 +142,16 @@ class Settings(context: Context) {
     // Debug
     var verboseLog by BoolPref(sp, "verbose_log", false)
 
+    // AutoMix
+    /** AutoMix: i brani si sovrappongono, a ritmo quando i tempi sono vicini. */
+    var autoMix by BoolPref(sp, "automix", false)
+    /** Durata del passaggio di AutoMix in secondi: 11 = automatica, 12..30 fissa. */
+    var autoMixSeconds by IntPref(sp, "automix_seconds", 11)
+    /** Scambio dei bassi a tempo durante il passaggio. */
+    var autoMixBassSwap by BoolPref(sp, "automix_bass_swap", true)
+    /** Modalità DJ di AutoMix: passaggi di 64/32/16 battute, BPM fino al 20%, tonalità ignorata. */
+    var autoMixDj by BoolPref(sp, "automix_dj", false)
+
     // Equalizzatore
     /** Loudness misurata dei brani senza tag ReplayGain. */
     val loudnessCache = com.marco.mlplayer.audio.LoudnessCache(sp)
