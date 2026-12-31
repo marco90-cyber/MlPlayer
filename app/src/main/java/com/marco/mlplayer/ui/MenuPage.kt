@@ -101,6 +101,7 @@ fun MenuPage(env: AppEnv, nav: Nav) {
                 AppearanceScreen -> AppearancePage(env, onBack)
                 SignalPathScreen -> MLSettingsScaffold("Percorso del segnale", onBack) { SignalPathView(env) }
                 is MenuScreen -> SettingsList(env, e, s, onBack)
+                SearchScreen -> {}   // sta solo nella Libreria
             }
         }
     }
