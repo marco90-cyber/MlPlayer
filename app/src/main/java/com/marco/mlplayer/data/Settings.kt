@@ -121,6 +121,10 @@ class Settings(context: Context) {
         foldersRaw = folders.filter { it != uri }.joinToString("\n")
     }
 
+    /** Ordine di Brani e Album (posizione in SongSort e AlbumSort). */
+    var songSort by IntPref(sp, "song_sort", 0)
+    var albumSort by IntPref(sp, "album_sort", 0)
+
     // Riproduzione
     var shuffle by BoolPref(sp, "shuffle", false)
 

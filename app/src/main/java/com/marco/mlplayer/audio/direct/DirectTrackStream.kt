@@ -197,6 +197,10 @@ class DirectTrackStream(private val attributes: AudioAttributes) {
 
     fun writtenFrames(): Long = if (bytesPerFrame > 0) bytesWritten / bytesPerFrame else 0L
 
+    /** Frame consegnati, compresi quelli convertiti che aspettano di entrare nell'AudioTrack. */
+    fun queuedFrames(): Long =
+        writtenFrames() + if (bytesPerFrame > 0) (pending?.remaining() ?: 0) / bytesPerFrame else 0
+
     fun hasPendingData(): Boolean {
         drainPending()
         return pending != null || writtenFrames() > playedFrames()

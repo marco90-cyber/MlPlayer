@@ -11,3 +11,9 @@ fun mmss(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     return String.format(Locale.ITALY, "%d:%02d", s / 60, s % 60)
 }
+
+/** Durata di una lista di brani: "48 min", "3 h 05 min". */
+fun longDuration(ms: Long): String {
+    val m = (ms + 30_000) / 60_000
+    return if (m < 60) "${m.coerceAtLeast(1)} min" else String.format(Locale.ITALY, "%d h %02d min", m / 60, m % 60)
+}

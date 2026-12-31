@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.AudioAttributes
@@ -49,6 +50,19 @@ class AudioEngine(
     private val library: Library,
 ) {
     val analyzer = Analyzer()
+
+    /** Volume del timer di spegnimento: scende negli ultimi secondi (1 = normale). */
+    private var sleepGain = 1f
+
+    /** Ora (elapsedRealtime) in cui il timer ferma la musica, 0 = spento. */
+    var sleepAt by mutableLongStateOf(0L)
+        private set
+
+    /** Il timer ferma la musica alla fine del brano in riproduzione. */
+    var sleepAtTrackEnd by mutableStateOf(false)
+        private set
+
+    private val queueStore = QueueStore(app)
 
     /** Un lettore completo: AutoMix ne usa due e li scambia a metà passaggio. */
     private class Deck(
@@ -130,7 +144,15 @@ class AudioEngine(
         syncAutoMix()
     }
 
-    private var queue: List<Track> = emptyList()
+    private var queue by mutableStateOf<List<Track>>(emptyList())
+
+    /** Cambia quando cambia l'ordine di riproduzione (coda modificata o «Casuale»). */
+    var orderVersion by mutableIntStateOf(0)
+        private set
+
+    /** Posto del brano attuale nell'ordine in cui suonano (diverso da [queueIndex] con «Casuale»). */
+    var playPosition by mutableIntStateOf(0)
+        private set
 
     // ------------------------------------------------------------------ deck
 
@@ -164,7 +186,7 @@ class AudioEngine(
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         exo.addAnalyticsListener(trackListener)
-        val fader = FadingPlayer(exo, { settings.dsp.fades }) { settings.volume }
+        val fader = FadingPlayer(exo, { settings.dsp.fades }) { settings.volume * sleepGain }
         if (primary) fader.refreshVolume() else exo.volume = 0f
         fader.onUserSeek = { coordinator.endTransition() }
         // il player costruisce il sink subito: serve per le prese di AutoMix
@@ -260,7 +282,7 @@ class AudioEngine(
     /** Un giro di AutoMix: prepara il deck in attesa e passa la situazione al motore. True se serve un passo fitto. */
     private fun mixStep(): Boolean {
         autoMixPrefs.update(settings.autoMix, settings.autoMixSeconds, settings.autoMixBassSwap, settings.autoMixDj)
-        coordinator.setBaseVolume(settings.volume)
+        coordinator.setBaseVolume(settings.volume * sleepGain)
         coordinator.updateHardwareBypassState(
             settings.directOutput || settings.usbExclusive || settings.bitPerfect || player.pauseAtEndOfMediaItems
         )
@@ -335,6 +357,8 @@ class AudioEngine(
         }
         incoming.shuffleModeEnabled = o.shuffleModeEnabled
         incoming.repeatMode = o.repeatMode
+        incoming.pauseAtEndOfMediaItems = o.pauseAtEndOfMediaItems
+        o.pauseAtEndOfMediaItems = false
         val playing = o.playWhenReady
         playerListeners.forEach(o::removeListener)
         old.controls.resetFade()
@@ -364,8 +388,186 @@ class AudioEngine(
         }
     }
 
-    /** Brani della coda attuale, nell'ordine in cui sono stati messi (per la schermata Coda). */
+    /** Brani della coda, nell'ordine in cui sono stati messi. */
     val queueTracks: List<Track> get() = queue
+
+    /** Posizioni della coda nell'ordine in cui suonano (per la schermata Coda). */
+    fun playOrder(): IntArray {
+        val n = player.mediaItemCount
+        if (!player.shuffleModeEnabled) return IntArray(n) { it }
+        val order = IntArray(n)
+        val timeline = player.currentTimeline
+        var i = timeline.getFirstWindowIndex(true)
+        var k = 0
+        while (i != C.INDEX_UNSET && k < n) {
+            order[k++] = i
+            i = timeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, true)
+        }
+        return if (k == n) order else IntArray(n) { it }
+    }
+
+    private fun setPlayOrder(order: IntArray) {
+        if (!QueueOrder.isValid(order, player.mediaItemCount)) return
+        player.setShuffleOrder(DefaultShuffleOrder(order, System.nanoTime()))
+    }
+
+    /** «Casuale» comincia dal brano attuale: tutti gli altri vengono dopo e nessuno resta indietro. */
+    private fun reshuffle() = setPlayOrder(QueueOrder.shuffled(player.mediaItemCount, player.currentMediaItemIndex))
+
+    /** La coda è cambiata: il deck in attesa di AutoMix va ricaricato, l'ordine salvato e ridisegnato. */
+    private fun queueChanged() {
+        updateCurrent()
+        orderVersion++
+        saveHandler.removeCallbacks(saveQueue)
+        saveHandler.postDelayed(saveQueue, 400)
+    }
+
+    private fun dropStandby() {
+        coordinator.endTransition()
+        standby?.player?.clearMediaItems()
+    }
+
+    private val saveHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val saveQueue = Runnable {
+        queueStore.saveQueue(queue.map { it.id }, if (player.shuffleModeEnabled) playOrder() else IntArray(0))
+        savePosition()
+    }
+
+    private fun savePosition() {
+        currentTrack?.let { queueStore.savePosition(it.id, player.currentPosition) }
+    }
+
+    /**
+     * All'apertura dell'app rimette la coda di prima, ferma nel punto in cui era.
+     * Il file si apre solo quando si preme play (niente DAC occupato per niente).
+     */
+    suspend fun restoreQueue() {
+        if (queue.isNotEmpty()) return
+        val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { queueStore.load() } ?: return
+        val byId = library.tracks.associateBy { it.id }
+        val tracks = saved.ids.mapNotNull { byId[it] }
+        val index = tracks.indexOfFirst { it.id == saved.currentId }
+        if (index < 0 || queue.isNotEmpty()) return
+        queue = tracks
+        player.setMediaItems(tracks.map { toMediaItem(it) }, index, saved.positionMs)
+        if (player.shuffleModeEnabled) {
+            if (QueueOrder.isValid(saved.order, tracks.size)) setPlayOrder(saved.order) else reshuffle()
+        }
+        updateCurrent()
+        orderVersion++
+        AppLog.i("Audio", "Coda ripresa: ${tracks.size} brani, dal #$index")
+    }
+
+    /** Mette [tracks] subito dopo il brano attuale ([next]) oppure in fondo alla coda. */
+    fun enqueue(tracks: List<Track>, next: Boolean) {
+        if (tracks.isEmpty()) return
+        if (queue.isEmpty()) {
+            playQueue(tracks, 0)
+            return
+        }
+        dropStandby()
+        val current = player.currentMediaItemIndex
+        val at = if (next) current + 1 else queue.size
+        val order = if (player.shuffleModeEnabled) playOrder() else null
+        queue = queue.toMutableList().apply { addAll(at, tracks) }
+        player.addMediaItems(at, tracks.map { toMediaItem(it) })
+        if (order != null) setPlayOrder(QueueOrder.insert(order, at, tracks.size, if (next) current else null))
+        queueChanged()
+    }
+
+    fun removeFromQueue(index: Int) {
+        if (index !in queue.indices || queue.size != player.mediaItemCount) return
+        dropStandby()
+        if (queue.size == 1) player.stop()
+        queue = queue.toMutableList().apply { removeAt(index) }
+        player.removeMediaItem(index)
+        queueChanged()
+    }
+
+    /** Sposta un brano nell'ordine di riproduzione: con «Casuale» cambia solo l'ordine mescolato. */
+    fun moveInOrder(from: Int, to: Int) {
+        val n = queue.size
+        if (from == to || from !in 0 until n || to !in 0 until n || n != player.mediaItemCount) return
+        dropStandby()
+        if (player.shuffleModeEnabled) {
+            setPlayOrder(QueueOrder.move(playOrder(), from, to))
+        } else {
+            queue = queue.toMutableList().apply { add(to, removeAt(from)) }
+            player.moveMediaItem(from, to)
+        }
+        queueChanged()
+    }
+
+    // ------------------------------------------------------------------ timer di spegnimento
+
+    val sleepActive: Boolean get() = sleepAt > 0L || sleepAtTrackEnd
+
+    fun startSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        sleepAt = android.os.SystemClock.elapsedRealtime() + minutes * 60_000L
+        saveHandler.post(sleepTick)
+        AppLog.i("Audio", "Timer di spegnimento: $minutes minuti")
+    }
+
+    fun sleepAtEndOfTrack() {
+        cancelSleepTimer()
+        dropStandby()
+        sleepAtTrackEnd = true
+        player.pauseAtEndOfMediaItems = true
+        AppLog.i("Audio", "Timer di spegnimento: fine del brano")
+    }
+
+    fun cancelSleepTimer() {
+        saveHandler.removeCallbacks(sleepTick)
+        sleepAt = 0L
+        sleepAtTrackEnd = false
+        player.pauseAtEndOfMediaItems = false
+        if (sleepGain != 1f) {
+            sleepGain = 1f
+            coordinator.setBaseVolume(settings.volume)
+            controls.refreshVolume()
+        }
+    }
+
+    private val sleepTick: Runnable = object : Runnable {
+        override fun run() {
+            if (sleepAt == 0L) return
+            val left = sleepAt - android.os.SystemClock.elapsedRealtime()
+            when {
+                left <= 0L -> {
+                    if (player.playWhenReady) controls.pause()
+                    sleepAt = 0L
+                    // il volume torna normale solo quando la musica è ferma
+                    saveHandler.postDelayed({ if (!sleepActive) cancelSleepTimer() }, 600)
+                }
+                left <= SLEEP_FADE_MS -> {
+                    val x = left.toFloat() / SLEEP_FADE_MS
+                    sleepGain = x * x
+                    controls.refreshVolume()
+                    saveHandler.postDelayed(this, 100)
+                }
+                else -> saveHandler.postDelayed(this, (left - SLEEP_FADE_MS).coerceIn(100L, 30_000L))
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ ascolti
+
+    private var heardId: String? = null
+    private var heardMs = 0L
+
+    /** Un brano vale come ascoltato dopo 30 secondi di musica (o metà, se è più corto). */
+    private fun countListening(ms: Long) {
+        val t = currentTrack ?: return
+        if (heardId != t.id) {
+            heardId = t.id
+            heardMs = 0L
+        }
+        val need = if (t.durationMs in 1..59_999) t.durationMs / 2 else 30_000L
+        val before = heardMs
+        heardMs += ms
+        if (before < need && heardMs >= need) library.stats.add(t.id)
+    }
 
     /** Il brano che parte dopo quello attuale, rispettando mescola e ripetizione (null a fine coda). */
     fun upNext(): Track? {
@@ -402,17 +604,25 @@ class AudioEngine(
         outputMonitor.onRefreshed = { eqSwitcher.check() }
         // l'uscita si può cambiare anche dal pannello di Android: la ricontrollo mentre suona
         val mainH = android.os.Handler(android.os.Looper.getMainLooper())
+        var started = false
+        var ticks = 0
         val watchRoute = object : Runnable {
             override fun run() {
                 if (!player.isPlaying) return
                 outputMonitor.refresh()
+                if (started) {
+                    countListening(3000)
+                    if (++ticks % 3 == 0) savePosition()
+                }
+                started = true
                 mainH.postDelayed(this, 3000)
             }
         }
         listen(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 mainH.removeCallbacks(watchRoute)
-                if (isPlaying) mainH.post(watchRoute)
+                started = false
+                if (isPlaying) mainH.post(watchRoute) else savePosition()
             }
         })
 
@@ -428,6 +638,7 @@ class AudioEngine(
 
         listen(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) cancelSleepTimer()
                 AppLog.i("Audio", "playWhenReady=$playWhenReady, motivo=$reason (1=utente 2=perdita focus audio 3=scollegamento/noisy 4=remoto 5=fine brano)")
             }
 
@@ -441,7 +652,17 @@ class AudioEngine(
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) heardId = null
                 updateCurrent()
+                savePosition()
+            }
+
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                if (externalQueue && player.mediaItemCount == queue.size && queue.isNotEmpty()) {
+                    externalQueue = false
+                    if (player.shuffleModeEnabled) reshuffle()
+                    queueChanged()
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -470,6 +691,8 @@ class AudioEngine(
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                 shuffleOn = shuffleModeEnabled
                 settings.shuffle = shuffleModeEnabled
+                if (shuffleModeEnabled) reshuffle()
+                queueChanged()
             }
 
             override fun onRepeatModeChanged(mode: Int) {
@@ -512,6 +735,7 @@ class AudioEngine(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 AppLog.i("Audio", "Stato player: $playbackState (1=inattivo 2=buffering 3=pronto 4=finito)")
                 if (playbackState == Player.STATE_READY) consecutiveErrors = 0
+                if (playbackState == Player.STATE_ENDED && sleepAtTrackEnd) cancelSleepTimer()
             }
         })
         listen(object : Player.Listener {
@@ -559,6 +783,7 @@ class AudioEngine(
         }
         queueIndex = idx
         queueSize = queue.size
+        playPosition = if (player.shuffleModeEnabled) playOrder().indexOf(idx).coerceAtLeast(0) else idx
         if (t == null) {
             hiResNow = false
             audioInfo = ""
@@ -599,7 +824,12 @@ class AudioEngine(
      * Una sessione esterna (Android Auto, assistente vocale) sta per mettere nel player questi brani:
      * il motore li adotta come coda, così titolo e analisi restano allineati.
      */
-    fun adoptExternalQueue(tracks: List<Track>) = resetQueue(tracks)
+    fun adoptExternalQueue(tracks: List<Track>) {
+        resetQueue(tracks)
+        externalQueue = true
+    }
+
+    private var externalQueue = false
 
     private fun resetQueue(tracks: List<Track>) {
         coordinator.endTransition()
@@ -607,6 +837,7 @@ class AudioEngine(
         scanCancel = java.util.concurrent.atomic.AtomicBoolean(false)
         scanQueued.clear()
         queue = tracks
+        externalQueue = false
         runtimeSampleRate = 0
         runtimePcmBits = 0
         runtimeBitrate = 0
@@ -619,9 +850,10 @@ class AudioEngine(
         val start = startIndex.coerceIn(0, tracks.lastIndex)
         player.shuffleModeEnabled = shuffle
         player.setMediaItems(tracks.map { toMediaItem(it) }, start, 0L)
+        if (shuffle) setPlayOrder(QueueOrder.shuffled(tracks.size, start))
         player.prepare()
         player.play()
-        updateCurrent()
+        queueChanged()
         AppLog.i("Audio", "Coda di ${tracks.size} brani, avvio da #$start (${tracks[start].title})")
     }
 
@@ -656,6 +888,7 @@ class AudioEngine(
     fun playAt(index: Int) {
         if (index !in 0 until player.mediaItemCount) return
         controls.seekTo(index, 0L)
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
         if (!player.isPlaying) controls.play()
     }
 
@@ -663,7 +896,10 @@ class AudioEngine(
         if (player.mediaItemCount == 0) return
         if (player.isPlaying && !controls.pausing) controls.pause() else {
             if (player.playbackState == Player.STATE_IDLE) player.prepare()
-            if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+            // a fine coda: se nel frattempo si sono aggiunti brani si prosegue, altrimenti si risente l'ultimo
+            if (player.playbackState == Player.STATE_ENDED) {
+                if (player.hasNextMediaItem()) player.seekToNextMediaItem() else player.seekTo(0)
+            }
             controls.play()
         }
     }
@@ -677,7 +913,8 @@ class AudioEngine(
     }
 
     fun seekToFraction(frac: Float) {
-        val dur = player.duration
+        // coda appena ripresa e non ancora aperta: vale la durata letta dal file
+        val dur = player.duration.takeIf { it > 0 } ?: currentTrack?.durationMs ?: 0L
         if (dur > 0) controls.seekTo((dur * frac.coerceIn(0f, 1f)).toLong())
     }
 
@@ -784,5 +1021,7 @@ class AudioEngine(
     private companion object {
         /** Il brano successivo si carica quasi subito. */
         const val ARM_AFTER_MS = 3_000L
+        /** Il timer di spegnimento abbassa il volume negli ultimi 20 secondi. */
+        const val SLEEP_FADE_MS = 20_000L
     }
 }

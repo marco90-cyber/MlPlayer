@@ -7,9 +7,12 @@ import com.marco.mlplayer.AppUpdate
 import com.marco.mlplayer.AppUpdateStatus
 import com.marco.mlplayer.BuildConfig
 import com.marco.mlplayer.data.Album
+import com.marco.mlplayer.data.AlbumSort
 import com.marco.mlplayer.data.Artist
+import com.marco.mlplayer.data.SongSort
 import com.marco.mlplayer.data.Track
 import com.marco.mlplayer.util.AppLog
+import com.marco.mlplayer.util.mmss
 
 // ---------------------------------------------------------------- utilità
 
@@ -39,14 +42,23 @@ fun AppEnv.musicItems(): List<MenuItem> =
             },
         )
     } else {
-        listOf(
+        listOfNotNull(
             MenuItem("Artisti", value = "${library.artists.size}", chevron = true) { libraryNav.push(artistsScreen()) },
             MenuItem("Album", value = "${library.albums.size}", chevron = true) { libraryNav.push(albumsScreen()) },
             MenuItem("Brani", value = "${library.tracks.size}", chevron = true) {
-                libraryNav.push(songsScreen("Brani", library.tracks))
+                libraryNav.push(allSongsScreen())
             },
             MenuItem("Generi", value = "${library.genres.size}", chevron = true) { libraryNav.push(genresScreen()) },
             MenuItem("Cartelle", value = "${settings.folders.size}", chevron = true) { openFolders() },
+            MenuItem("Aggiunti di recente", chevron = true) {
+                libraryNav.push(songsScreen("Aggiunti di recente", SongSort.Added.apply(library.tracks).take(100)))
+            },
+            if (library.stats.isEmpty) null else MenuItem("Ascoltati di recente", chevron = true) {
+                libraryNav.push(songsScreen("Ascoltati di recente", library.stats.recent(library.tracks, 100)))
+            },
+            if (library.stats.isEmpty) null else MenuItem("Più ascoltati", chevron = true) {
+                libraryNav.push(songsScreen("Più ascoltati", library.stats.mostPlayed(library.tracks, 100)))
+            },
             MenuItem("Mescola brani") { shuffleAll() },
             MenuItem("Mescola album") { shuffleAlbums() },
         )
@@ -124,54 +136,78 @@ fun AppEnv.folderBrowseScreen(path: String, title: String): MenuScreen =
             items.add(
                 MenuItem(
                     sub, value = "${inSub.size}", chevron = true,
-                    albumKey = inSub.firstOrNull()?.albumKey
+                    albumKey = inSub.firstOrNull()?.albumKey, tracks = { inSub }
                 ) { libraryNav.push(folderBrowseScreen(subPath, sub)) }
             )
         }
-        direct.forEachIndexed { i, t -> items.add(MenuItem(t.title, track = t) { playFrom(direct, i) }) }
+        direct.forEachIndexed { i, t -> items.add(trackItem(t, direct, i)) }
         items
     }
 
-fun AppEnv.artistsScreen(): MenuScreen = MenuScreen("Artisti", cache = true) {
-    library.artists.map { a ->
-        MenuItem(
-            a.name, chevron = true, sub = "${a.albums.size} album",
-            albumKey = a.albums.firstOrNull()?.key
-        ) { libraryNav.push(artistScreen(a)) }
+/** Voci della libreria, uguali negli elenchi e nella ricerca. */
+fun AppEnv.trackItem(t: Track, list: List<Track>, index: Int? = null, letter: String? = null): MenuItem =
+    MenuItem(t.title, value = if (t.durationMs > 0) mmss(t.durationMs) else null, track = t, letter = letter) {
+        playFrom(list, index ?: list.indexOf(t).coerceAtLeast(0))
     }
-}
 
-fun AppEnv.artistScreen(a: Artist): MenuScreen = MenuScreen(a.name, cache = true) {
+fun AppEnv.albumItem(al: Album, sub: String? = al.artist, letter: String? = null): MenuItem =
+    MenuItem(al.title, chevron = true, albumKey = al.key, sub = sub, tracks = { al.tracks }, letter = letter) {
+        libraryNav.push(albumScreen(al))
+    }
+
+fun AppEnv.artistItem(a: Artist): MenuItem = MenuItem(
+    a.name, chevron = true, sub = "${a.albums.size} album",
+    albumKey = a.albums.firstOrNull()?.key, tracks = { a.tracks }, letter = a.name
+) { libraryNav.push(artistScreen(a)) }
+
+fun AppEnv.artistsScreen(): MenuScreen = MenuScreen("Artisti", cache = true) { library.artists.map { artistItem(it) } }
+
+fun AppEnv.artistScreen(a: Artist): MenuScreen {
     val all = a.tracks
-    val head = MenuItem(
-        "Tutti i brani", value = "${all.size}", chevron = true,
-        albumKey = a.albums.firstOrNull()?.key
-    ) { libraryNav.push(songsScreen(a.name, all)) }
-    listOf(head) + a.albums.map { al ->
-        MenuItem(
-            al.title, chevron = true, albumKey = al.key
-        ) { libraryNav.push(songsScreen(al.title, al.tracks)) }
+    return MenuScreen(
+        a.name, cache = true,
+        header = CollectionHeader(a.name, "${a.albums.size} album", a.albums.firstOrNull()?.key, all)
+    ) {
+        val head = MenuItem(
+            "Tutti i brani", value = "${all.size}", chevron = true,
+            albumKey = a.albums.firstOrNull()?.key, tracks = { all }
+        ) { libraryNav.push(songsScreen(a.name, all)) }
+        listOf(head) + a.albums.map { al ->
+            albumItem(al, sub = al.tracks.maxOf { it.year }.takeIf { it > 0 }?.toString())
+        }
     }
 }
 
-fun AppEnv.albumsScreen(): MenuScreen = MenuScreen("Album", cache = true) {
-    library.albums.map { al: Album ->
-        MenuItem(
-            al.title, chevron = true, albumKey = al.key, sub = al.artist
-        ) { libraryNav.push(songsScreen(al.title, al.tracks)) }
-    }
+fun AppEnv.albumsScreen(): MenuScreen = MenuScreen("Album", cache = true, sort = SortKind.Albums) {
+    val sort = AlbumSort.of(settings.albumSort)
+    sort.apply(library.albums).map { albumItem(it, letter = sort.letterOf(it)) }
 }
 
-fun AppEnv.songsScreen(title: String, list: List<Track>): MenuScreen =
-    MenuScreen(title, cache = true) {
-        list.mapIndexed { i, t -> MenuItem(t.title, track = t) { playFrom(list, i) } }
+fun AppEnv.albumScreen(al: Album): MenuScreen {
+    val year = al.tracks.maxOf { it.year }.takeIf { it > 0 }?.toString()
+    return songsScreen(
+        al.title, al.tracks,
+        CollectionHeader(al.title, listOfNotNull(al.artist, year).joinToString(" · "), al.key, al.tracks)
+    )
+}
+
+fun AppEnv.songsScreen(title: String, list: List<Track>, header: CollectionHeader? = null): MenuScreen =
+    MenuScreen(title, cache = true, header = header ?: CollectionHeader(title, "", list.firstOrNull()?.albumKey, list)) {
+        list.mapIndexed { i, t -> trackItem(t, list, i) }
     }
+
+/** Tutti i brani, con l'ordine scelto nella barra in alto. */
+fun AppEnv.allSongsScreen(): MenuScreen = MenuScreen("Brani", cache = true, sort = SortKind.Songs) {
+    val sort = SongSort.of(settings.songSort)
+    val list = sort.apply(library.tracks)
+    list.mapIndexed { i, t -> trackItem(t, list, i, letter = sort.letterOf(t)) }
+}
 
 fun AppEnv.genresScreen(): MenuScreen = MenuScreen("Generi", cache = true) {
     library.genres.map { g ->
         MenuItem(
             g.name, value = "${g.tracks.size}", chevron = true,
-            albumKey = g.tracks.firstOrNull()?.albumKey
+            albumKey = g.tracks.firstOrNull()?.albumKey, tracks = { g.tracks }, letter = g.name
         ) { libraryNav.push(songsScreen(g.name, g.tracks)) }
     }
 }

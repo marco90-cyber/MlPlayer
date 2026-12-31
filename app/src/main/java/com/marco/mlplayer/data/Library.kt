@@ -57,6 +57,9 @@ class Library(private val context: Context) {
     var lastScanInfo by mutableStateOf("")
         private set
 
+    /** Ascolti dei brani, per «Ascoltati di recente» e «Più ascoltati». */
+    val stats = PlayStats(context)
+
     private val coversDir = File(context.filesDir, "covers")
     private val dbFile = File(context.filesDir, "library.json")
 
@@ -97,6 +100,7 @@ class Library(private val context: Context) {
     // ------------------------------------------------------------------ caricamento
 
     suspend fun load() = withContext(Dispatchers.IO) {
+        stats.load()
         try {
             if (!dbFile.exists()) {
                 AppLog.i("Libreria", "Nessuna cache: libreria vuota")
@@ -203,6 +207,10 @@ class Library(private val context: Context) {
             val old: Map<String, Track> =
                 if (rebuild) emptyMap() else tracks.filter { !(fix && it.album == NO_ALBUM) }.associateBy { it.uri }
 
+            // data di ingresso nella libreria: resta quella anche se il file viene riscritto o la libreria ricostruita
+            val known = tracks.associate { it.uri to it.added }
+            val scanTime = System.currentTimeMillis()
+
             val files = ArrayList<AudioFile>()
             val folderCovers = HashMap<String, Uri>()
             for (f in folders) {
@@ -234,7 +242,9 @@ class Library(private val context: Context) {
                                 prev
                             } else {
                                 try {
-                                    readTrack(f, folderCovers, coverKeys)
+                                    readTrack(f, folderCovers, coverKeys).copy(
+                                        added = known[f.uri.toString()] ?: if (known.isEmpty()) f.modified else scanTime
+                                    )
                                 } catch (e: Throwable) {
                                     failed.incrementAndGet()
                                     AppLog.w("Libreria", "Impossibile leggere ${f.name}", e)
@@ -598,7 +608,7 @@ class Library(private val context: Context) {
                 }
                 val docId = DocumentsContract.getDocumentId(uri)
                 val f = AudioFile(uri, name, list[i].ext, modified, size, docId.substringBeforeLast('/', docId))
-                list[i] = readTrack(f, emptyMap(), coverKeys, ownOnly = true)
+                list[i] = readTrack(f, emptyMap(), coverKeys, ownOnly = true).copy(added = list[i].added)
             } catch (e: Throwable) {
                 AppLog.w("Libreria", "Brano non riletto: $u", e)
             }
@@ -626,7 +636,7 @@ class Library(private val context: Context) {
         put("album", t.album); put("albumArtist", t.albumArtist); put("genre", t.genre)
         put("dur", t.durationMs); put("tn", t.trackNo); put("dn", t.discNo); put("year", t.year)
         put("sr", t.sampleRate); put("bits", t.bits); put("br", t.bitrateKbps); put("ext", t.ext)
-        put("size", t.size); put("mod", t.modified); put("ak", t.albumKey)
+        put("size", t.size); put("mod", t.modified); put("ak", t.albumKey); put("add", t.added)
     }
 
     private fun trackFromJson(o: JSONObject) = Track(
@@ -637,6 +647,7 @@ class Library(private val context: Context) {
         year = o.optInt("year", 0), sampleRate = o.optInt("sr", 0), bits = o.optInt("bits", 0),
         bitrateKbps = o.optInt("br", 0), ext = o.optString("ext", ""), size = o.optLong("size", 0),
         modified = o.optLong("mod", 0), albumKey = o.getString("ak"),
+        added = o.optLong("add", o.optLong("mod", 0)),
     )
 
     // ------------------------------------------------------------------ utilità

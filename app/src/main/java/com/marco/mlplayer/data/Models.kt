@@ -21,6 +21,8 @@ data class Track(
     val size: Long,
     val modified: Long,
     val albumKey: String,
+    /** Quando il brano è entrato nella libreria (la data del file cambia ogni volta che si scrivono i tag). */
+    val added: Long = 0L,
 ) {
     /** Hi-Res: oltre 48 kHz oppure più di 16 bit. */
     val isHiResFile: Boolean get() = sampleRate > 48000 || bits > 16

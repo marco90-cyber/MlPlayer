@@ -40,6 +40,7 @@ class MLPlayerApp : Application() {
 
         appScope.launch {
             library.load()
+            engine.restoreQueue()
             if ((settings.scanOnStart || library.needsCoverFix) && settings.folders.isNotEmpty()) {
                 library.rescan(settings.folders, rebuild = false)
             }

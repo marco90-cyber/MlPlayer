@@ -187,6 +187,8 @@ fun PlayerApp(env: AppEnv) {
                 }
 
                 if (env.showQueue) QueueSheet(env)
+                env.queueTarget?.let { QueueActionsSheet(env, it) }
+                if (env.showSleepTimer) SleepTimerDialog(env)
                 if (env.showScanDialog) ScanDialog(env)
                 if (env.autoMixDurationDialog) AutoMixDurationDialog(env)
                 if (env.showTrackMenu && env.engine.currentTrack != null) TrackMenuSheet(env)
@@ -237,7 +239,7 @@ private fun MiniPlayer(env: AppEnv, modifier: Modifier = Modifier) {
     var progress by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(t.id, e.isPlaying) {
         while (true) {
-            val d = e.player.duration
+            val d = e.player.duration.takeIf { it > 0 } ?: t.durationMs
             progress = if (d > 0) (e.player.currentPosition.toFloat() / d).coerceIn(0f, 1f) else 0f
             delay(500)
         }

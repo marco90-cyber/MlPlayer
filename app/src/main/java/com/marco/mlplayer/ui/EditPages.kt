@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lyrics
@@ -112,6 +113,10 @@ fun TrackMenuSheet(env: AppEnv) {
         MenuEntry(Icons.Filled.Lyrics, "Testo", "Testo sincronizzato, fonti, traduzione") { env.openPage(Overlay.Lyrics) }
         MenuEntry(Icons.Filled.Image, "Copertina", "Cerca su internet o scegli dalla galleria") { env.openPage(Overlay.Cover) }
         MenuEntry(Icons.Filled.Edit, "Modifica tag", "Titolo, artista, album, anno, genere…") { env.openPage(Overlay.Tags) }
+        MenuEntry(Icons.Filled.Bedtime, "Timer di spegnimento", sleepLabel(env) ?: "Ferma la musica dopo un po' o a fine brano") {
+            env.showTrackMenu = false
+            env.showSleepTimer = true
+        }
         Spacer(Modifier.height(24.dp))
     }
 }

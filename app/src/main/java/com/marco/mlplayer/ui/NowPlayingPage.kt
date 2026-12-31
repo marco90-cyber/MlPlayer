@@ -1,5 +1,7 @@
 package com.marco.mlplayer.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -24,15 +26,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.GraphicEq
@@ -50,22 +50,17 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timeline
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconToggleButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -177,7 +172,7 @@ fun NowPlayingPage(env: AppEnv) {
                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Abbassa il lettore")
             }
             Text(
-                if (t != null && e.queueSize > 0) "Brano ${e.queueIndex + 1} di ${e.queueSize}" else "In riproduzione",
+                if (t != null && e.queueSize > 0) "Brano ${e.playPosition + 1} di ${e.queueSize}" else "In riproduzione",
                 style = MaterialTheme.typography.titleMedium, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f)
             )
             IconButton(onClick = { fb.tapScreen(); env.overlay = Overlay.Analyzer }) {
@@ -200,6 +195,8 @@ fun NowPlayingPage(env: AppEnv) {
                 val side = if (maxWidth < maxHeight) maxWidth else maxHeight
                 val file = remember(t?.id, env.library.revision) { t?.let { env.library.trackCoverFile(it) } }
                 val cover = rememberCover(file, 720)
+                // in pausa la copertina si fa un po' più piccola, col play torna piena
+                val rest by animateFloatAsState(if (e.isPlaying || t == null) 1f else 0.92f, spring(dampingRatio = 0.7f, stiffness = 260f), label = "copertina")
                 Box(
                     Modifier.size(side)
                         .graphicsLayer {
@@ -208,6 +205,8 @@ fun NowPlayingPage(env: AppEnv) {
                             translationX = swipeX
                             rotationZ = f * 6f
                             alpha = 1f - kotlin.math.abs(f) * 0.6f
+                            scaleX = rest
+                            scaleY = rest
                         }
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures(
@@ -216,7 +215,7 @@ fun NowPlayingPage(env: AppEnv) {
                                     val x = swipeX
                                     val w = size.width.toFloat()
                                     swipeJob = swipeScope.launch {
-                                        val spring = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.75f, stiffness = 400f)
+                                        val back = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.75f, stiffness = 400f)
                                         if (kotlin.math.abs(x) > w * 0.22f) {
                                             // fuori dallo schermo, cambio brano, la nuova copertina rientra dal lato opposto
                                             val dir = if (x < 0) -1f else 1f
@@ -224,9 +223,9 @@ fun NowPlayingPage(env: AppEnv) {
                                             fb.tapScreen()
                                             if (dir < 0) e.next() else e.previous()
                                             swipeX = -dir * w * 0.5f
-                                            androidx.compose.animation.core.animate(swipeX, 0f, animationSpec = spring) { v, _ -> swipeX = v }
+                                            androidx.compose.animation.core.animate(swipeX, 0f, animationSpec = back) { v, _ -> swipeX = v }
                                         } else {
-                                            androidx.compose.animation.core.animate(x, 0f, animationSpec = spring) { v, _ -> swipeX = v }
+                                            androidx.compose.animation.core.animate(x, 0f, animationSpec = back) { v, _ -> swipeX = v }
                                         }
                                     }
                                 },
@@ -358,7 +357,7 @@ fun NowPlayingPage(env: AppEnv) {
             }
 
             // prossimo brano in coda
-            @Suppress("UNUSED_VARIABLE") val order = e.queueIndex to e.shuffleOn   // ricalcola se cambia mescola
+            @Suppress("UNUSED_VARIABLE") val order = Triple(e.queueIndex, e.shuffleOn, e.orderVersion)   // ricalcola se cambia mescola
             val next = e.upNext()
             if (next != null) NextTrackCard(env, next)
 
@@ -427,7 +426,10 @@ private fun PlayerExtraInfo(env: AppEnv, t: Track?) {
     @Suppress("UNUSED_VARIABLE") val redraw = e.audioInfo.length + e.trackSampleRate // si ridisegna quando cambia il formato
     val dsp = e.eqProcessor.info
     val openPath = { env.feedback.tapScreen(); env.showSignalPath = true }
+    val sleep = sleepLabel(env)
+    val openSleep: () -> Unit = { env.feedback.tapScreen(); env.showSleepTimer = true }
     val chips = buildList<Triple<ImageVector, String, (() -> Unit)?>> {
+        if (sleep != null) add(Triple(Icons.Filled.Bedtime, sleep, openSleep))
         if (t != null) {
             if (st.infoQuality) add(Triple(Icons.Filled.GraphicEq, sourceLabel(t), openPath))
             if (st.infoBitrate && t.bitrateKbps > 0) add(Triple(Icons.Filled.Speed, "${t.bitrateKbps} kbps", null))
@@ -452,47 +454,5 @@ private fun PlayerExtraInfo(env: AppEnv, t: Track?) {
     if (chips.isEmpty()) return
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((icon, text, action) in chips) InfoChip(icon, text, action)
-    }
-}
-
-/** Coda di riproduzione: tocca un brano per saltarci. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun QueueSheet(env: AppEnv) {
-    val e = env.engine
-    val cs = MaterialTheme.colorScheme
-    val tracks = e.queueTracks
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = (e.queueIndex - 2).coerceAtLeast(0))
-    ModalBottomSheet(onDismissRequest = { env.showQueue = false }, sheetState = state, containerColor = cs.surfaceContainerLow) {
-        Text(
-            "Coda · ${tracks.size} brani",
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(start = 24.dp, bottom = 8.dp)
-        )
-        LazyColumn(state = list, modifier = Modifier.fillMaxWidth()) {
-            itemsIndexed(tracks) { i, tr ->
-                val now = i == e.queueIndex
-                ListItem(
-                    headlineContent = {
-                        Text(
-                            tr.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = if (now) cs.primary else cs.onSurface,
-                            fontWeight = if (now) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    },
-                    supportingContent = if (tr.artist.isNotBlank()) ({ Text(tr.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) }) else null,
-                    leadingContent = {
-                        Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) {
-                            if (now) Icon(Icons.Filled.GraphicEq, null, tint = cs.primary)
-                            else Text("${i + 1}", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-                        }
-                    },
-                    colors = ListItemDefaults.colors(containerColor = cs.surfaceContainerLow),
-                    modifier = Modifier.clickable { env.feedback.tapScreen(); e.playAt(i) }
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
     }
 }

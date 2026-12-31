@@ -10,7 +10,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,11 +25,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.NewReleases
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
@@ -52,6 +58,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.marco.mlplayer.data.AlbumSort
+import com.marco.mlplayer.data.SongSort
+import com.marco.mlplayer.data.indexLetter
 import com.marco.mlplayer.data.rememberCover
 import com.marco.mltheme.MLChevron
 import com.marco.mltheme.MLGroup
@@ -80,6 +89,10 @@ fun MenuPage(env: AppEnv, nav: Nav) {
     ) { e ->
         val onBack: (() -> Unit)? = if (nav.stack.indexOf(e) > 0) ({ env.feedback.tapScreen(); nav.pop() }) else null
         if (nav === env.libraryNav) {
+            if (e.screen === SearchScreen) {
+                SearchPage(env, e, onBack ?: {})
+                return@AnimatedContent
+            }
             val s = e.screen as? MenuScreen ?: return@AnimatedContent
             LibraryList(env, e, s, onBack)
         } else {
@@ -102,6 +115,9 @@ private fun rootIcon(label: String): ImageVector? = when (label) {
     "Generi" -> Icons.Filled.Category
     "Cartelle" -> Icons.Filled.Folder
     "Mescola brani", "Mescola album", "Mescola cartella" -> Icons.Filled.Shuffle
+    "Aggiunti di recente" -> Icons.Filled.NewReleases
+    "Ascoltati di recente" -> Icons.Filled.History
+    "Più ascoltati" -> Icons.AutoMirrored.Filled.TrendingUp
     "Riproduci cartella" -> Icons.Filled.PlayArrow
     "Aggiungi cartella musicale" -> Icons.Filled.CreateNewFolder
     "Cerca le copertine" -> Icons.Filled.Image
@@ -112,14 +128,26 @@ private fun rootIcon(label: String): ImageVector? = when (label) {
 @Composable
 private fun LibraryList(env: AppEnv, entry: Entry, screen: MenuScreen, onBack: (() -> Unit)?) {
     val cs = MaterialTheme.colorScheme
+    val st = env.settings
     val items: List<MenuItem> =
-        if (screen.cache) remember(entry, env.library.revision) { screen.build(env) } else screen.build(env)
+        if (screen.cache) remember(entry, env.library.revision, st.songSort, st.albumSort) { screen.build(env) } else screen.build(env)
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            // con la testata il titolo è già sotto, in grande
+            title = { if (screen.header == null) Text(screen.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = {
                 if (onBack != null) IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Indietro")
+                }
+            },
+            actions = {
+                when (screen.sort) {
+                    SortKind.Songs -> SortButton(env, SongSort.entries.map { it.label }, st.songSort) { st.songSort = it; entry.listState.requestScrollToItem(0) }
+                    SortKind.Albums -> SortButton(env, AlbumSort.entries.map { it.label }, st.albumSort) { st.albumSort = it; entry.listState.requestScrollToItem(0) }
+                    SortKind.None -> {}
+                }
+                if (env.library.tracks.isNotEmpty()) IconButton(onClick = { env.feedback.tapScreen(); env.openSearch() }) {
+                    Icon(Icons.Filled.Search, contentDescription = "Cerca")
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = cs.surface),
@@ -130,25 +158,38 @@ private fun LibraryList(env: AppEnv, entry: Entry, screen: MenuScreen, onBack: (
             }
             return
         }
-        LazyColumn(
-            state = entry.listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 12.dp)
-        ) {
-            itemsIndexed(items) { _, item -> LibraryRow(env, item) }
+        val head = if (screen.header != null) 1 else 0
+        Box(Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = entry.listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                if (screen.header != null) item { CollectionHeaderView(env, screen.header) }
+                itemsIndexed(items) { _, item -> LibraryRow(env, item) }
+            }
+            FastScroller(
+                env, entry.listState, items.size + head,
+                letter = { i -> items.getOrNull(i - head)?.letter?.let(::indexLetter) },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun LibraryRow(env: AppEnv, item: MenuItem) {
+internal fun LibraryRow(env: AppEnv, item: MenuItem) {
     val cs = MaterialTheme.colorScheme
     val hasCover = item.albumKey != null || item.track != null
     val icon = if (!hasCover) rootIcon(item.label) else null
     val sub = item.sub ?: item.track?.let { t -> listOf(t.artist, t.detailLine()).filter { it.isNotBlank() }.joinToString(" · ") }
     val clickable = !item.dimmed || item.sub != null
+    val playing = item.track != null && item.track.id == env.engine.currentTrack?.id
     ListItem(
-        headlineContent = { Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        headlineContent = {
+            Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (playing) cs.primary else cs.onSurface)
+        },
         supportingContent = if (sub != null) ({ Text(sub, maxLines = 2, overflow = TextOverflow.Ellipsis) }) else null,
         leadingContent = when {
             hasCover && env.settings.coverInMenu -> ({ CoverThumb(env, item) })
@@ -162,6 +203,10 @@ private fun LibraryRow(env: AppEnv, item: MenuItem) {
         },
         trailingContent = {
             androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                if (playing) Icon(
+                    Icons.Filled.GraphicEq, contentDescription = "In riproduzione", tint = cs.primary,
+                    modifier = Modifier.padding(end = 8.dp).size(20.dp)
+                )
                 if (item.track != null && item.track.isHiResFile) {
                     Box(
                         Modifier
@@ -181,7 +226,16 @@ private fun LibraryRow(env: AppEnv, item: MenuItem) {
         colors = ListItemDefaults.colors(containerColor = cs.surface),
         modifier = Modifier
             .alpha(if (item.dimmed) 0.6f else 1f)
-            .clickable(enabled = clickable) { env.feedback.tapScreen(); item.onClick() }
+            .combinedClickable(
+                enabled = clickable,
+                onLongClick = {
+                    val l = item.track?.let { listOf(it) } ?: item.tracks?.invoke()
+                    if (!l.isNullOrEmpty()) {
+                        env.feedback.tapScreen()
+                        env.queueTarget = QueueTarget(item.label, l)
+                    }
+                },
+            ) { env.feedback.tapScreen(); item.onClick() }
     )
 }
 

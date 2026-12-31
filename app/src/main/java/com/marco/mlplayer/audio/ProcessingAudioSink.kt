@@ -1,6 +1,7 @@
 package com.marco.mlplayer.audio
 
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -79,13 +80,55 @@ class ProcessingAudioSink(
     private var playing = false
     private var volume = 1f
 
+    /** Taglia il silenzio aggiunto dai codec all'inizio e alla fine dei brani. */
+    private val trimmer = GaplessTrimmer()
+    private var inFrameBytes = 4
+    private var inRate = 0
+
+    /** Tutto ciò che decide come è aperta l'uscita: se non cambia, il brano successivo prosegue senza interruzioni. */
+    private data class StreamKey(
+        val rate: Int, val channels: Int, val encoding: Int, val bitPerfect: Boolean, val target: Route,
+        val targetRate: Int, val outputBits: Int, val device: String,
+    )
+
+    private var streamKey: StreamKey? = null
+    private var outFormat: Format? = null
+
+    /** L'uscita di adesso va bene anche per il brano in arrivo e sta ancora suonando? */
+    private fun canContinue(key: StreamKey): Boolean {
+        if (!active || key != streamKey || pending != null || eosQueued || outFormat == null) return false
+        return when (route) {
+            Route.Android -> key.target == Route.Android && androidConfigured
+            Route.UsbExclusive -> outputs.usb.isActive()
+            Route.DirectTrack -> directTrack?.isAlive() == true
+            Route.AAudio -> aaudio?.counters()?.getOrNull(3) == 1L
+        }
+    }
+
+    /**
+     * Le uscite dirette vanno chiuse e riaperte quando cambia il formato: prima si aspetta che abbiano
+     * suonato quello che hanno in memoria (fino a mezzo secondo), altrimenti il brano finirebbe tagliato.
+     * Dopo un salto dell'utente non c'è niente da aspettare.
+     */
+    private fun finishDirect() {
+        if (!playing || needStart || (route != Route.DirectTrack && route != Route.AAudio)) return
+        if (route == Route.DirectTrack && directTrack?.isAlive() != true) return
+        if (route == Route.AAudio && aaudio?.counters()?.getOrNull(3) != 1L) return
+        val deadline = SystemClock.elapsedRealtime() + DRAIN_MS
+        try {
+            if (active && !eosQueued) {
+                processor.queueEndOfStream()
+                val tail = processor.output
+                pendingScaled = false
+                while (tail.hasRemaining() && !writeOut(tail, pendingPts, 1) && SystemClock.elapsedRealtime() < deadline) Thread.sleep(5)
+            }
+            while (directPending() && SystemClock.elapsedRealtime() < deadline) Thread.sleep(5)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
-        active = false
-        pending = null
-        eosQueued = false
-        needStart = true
-        closeLocalDirect()
-        var fmt = inputFormat
         val raw = MimeTypes.AUDIO_RAW == inputFormat.sampleMimeType && inputFormat.pcmEncoding != Format.NO_VALUE
         val bitPerfect = outputs.bitPerfect
         var target = Route.Android
@@ -97,29 +140,55 @@ class ProcessingAudioSink(
                 else -> Route.Android
             }
         }
+        // uscita adattiva: frequenza e profondità richieste dal dispositivo collegato
+        val plan = if (raw && !bitPerfect && target == Route.Android && adaptive()) monitor.plan(inputFormat.sampleRate) else null
+        val wantRate = if (plan != null && plan.rate != inputFormat.sampleRate) plan.rate else 0
+        val wantBits = when {
+            bitPerfect -> if (inputFormat.pcmEncoding == C.ENCODING_PCM_16BIT) 16 else 32
+            target == Route.Android && !mixing() -> plan?.bits ?: 32
+            else -> 32
+        }
+        val key = if (raw) StreamKey(
+            inputFormat.sampleRate, inputFormat.channelCount, inputFormat.pcmEncoding, bitPerfect, target,
+            wantRate, wantBits, "${monitor.kind}/${monitor.name}",
+        ) else null
+
+        // stesso formato e stessa uscita: DSP e uscita non si toccano, il brano attacca subito dopo l'altro
+        if (key != null && canContinue(key)) {
+            val out = outFormat!!
+            if (route != Route.UsbExclusive || runCatching { outputs.usb.configure(out) }.getOrDefault(false)) {
+                processor.replayGain = ReplayGain.parse(inputFormat.metadata)
+                trimmer.configure(inputFormat.encoderDelay, inputFormat.encoderPadding, inFrameBytes)
+                needStart = true
+                if (route == Route.Android) super.configure(out, specifiedBufferSize, outputChannels)
+                AppLog.d("Uscita", "Brano successivo senza interruzioni (${out.sampleRate} Hz)")
+                return
+            }
+        }
+
+        finishDirect()
+        active = false
+        pending = null
+        eosQueued = false
+        needStart = true
+        streamKey = key
+        closeLocalDirect()
+        var fmt = inputFormat
         if (outputs.usbWanted && outputs.usbAudioDevice() != null && !outputs.usbDacReady()) outputs.ensureUsbPermission()
 
         if (raw) {
             processor.forceBypass = bitPerfect
-            var plan: OutputMonitor.Plan? = null
-            when {
-                bitPerfect -> {
-                    processor.targetRate = 0
-                    processor.outputBits = if (inputFormat.pcmEncoding == C.ENCODING_PCM_16BIT) 16 else 32
-                }
-                target == Route.Android -> {
-                    // uscita adattiva: frequenza e profondità richieste dal dispositivo collegato
-                    plan = if (adaptive()) monitor.plan(inputFormat.sampleRate) else null
-                    processor.targetRate = if (plan != null && plan.rate != inputFormat.sampleRate) plan.rate else 0
-                    processor.outputBits = if (mixing()) 32 else plan?.bits ?: 32
-                }
-                else -> {
-                    processor.targetRate = 0
-                    processor.outputBits = 32
-                }
-            }
+            processor.targetRate = wantRate
+            processor.outputBits = wantBits
             monitor.lastPlan = plan?.describe(inputFormat.sampleRate) ?: if (bitPerfect) "Bit-perfect (formato del brano)" else "Standard (uscita non adattata)"
             processor.replayGain = ReplayGain.parse(inputFormat.metadata)
+            inRate = inputFormat.sampleRate
+            inFrameBytes = inputFormat.channelCount * when (inputFormat.pcmEncoding) {
+                C.ENCODING_PCM_16BIT -> 2
+                C.ENCODING_PCM_24BIT -> 3
+                else -> 4
+            }
+            trimmer.configure(inputFormat.encoderDelay, inputFormat.encoderPadding, inFrameBytes)
             fmt = configureProcessor(inputFormat) ?: inputFormat
         } else {
             processor.forceBypass = false
@@ -173,6 +242,7 @@ class ProcessingAudioSink(
         route = r
         if (r != Route.UsbExclusive && outputs.usb.isActive()) runCatching { outputs.usb.reset() }
 
+        outFormat = fmt
         outRate = fmt.sampleRate
         outChannels = fmt.channelCount
         outFloat = fmt.pcmEncoding == C.ENCODING_PCM_FLOAT
@@ -271,7 +341,9 @@ class ProcessingAudioSink(
         if (processor.isActive) {
             processor.flush()
             active = true
-            inputFormat.buildUpon().setPcmEncoding(out.encoding).setSampleRate(out.sampleRate).build()
+            inputFormat.buildUpon().setPcmEncoding(out.encoding).setSampleRate(out.sampleRate)
+                // il silenzio dei codec lo taglia già GaplessTrimmer, prima del DSP
+                .setEncoderDelay(0).setEncoderPadding(0).build()
         } else {
             AppLog.w("Audio", "DSP non applicabile a questo formato (codifica ${inputFormat.pcmEncoding})")
             null
@@ -332,11 +404,19 @@ class ProcessingAudioSink(
         }
         if (pending == null) {
             if (!buffer.hasRemaining()) return true
-            processor.queueInput(buffer)
+            val skippedBefore = trimmer.skippedFrames
+            val src = trimmer.process(buffer)
+            if (!src.hasRemaining()) {
+                buffer.position(buffer.limit())
+                return true
+            }
+            processor.queueInput(src)
             // eventuale resto non allineato a un frame intero: scartato
             if (buffer.hasRemaining()) buffer.position(buffer.limit())
             pending = processor.output
-            pendingPts = presentationTimeUs
+            // orario del primo campione che esce, come se il silenzio iniziale tagliato non ci fosse mai stato
+            val back = skippedBefore + trimmer.heldBefore
+            pendingPts = presentationTimeUs - if (inRate > 0) back * C.MICROS_PER_SECOND / inRate else 0L
             pendingCount = encodedAccessUnitCount
             pendingScaled = false
             val ready = pending!!
@@ -362,7 +442,8 @@ class ProcessingAudioSink(
         if (route == Route.Android) return super.handleBuffer(out, pts, count)
         if (needStart) {
             startPtsUs = pts.coerceAtLeast(0L)
-            baseFrames = playedFrames()
+            // quello già in memoria (la fine del brano di prima) deve ancora suonare
+            baseFrames = queuedFrames()
             needStart = false
         }
         return when (route) {
@@ -409,6 +490,7 @@ class ProcessingAudioSink(
     override fun playToEndOfStream() {
         if (active) {
             if (!eosQueued) {
+                trimmer.finish()
                 processor.queueEndOfStream()
                 pending = processor.output
                 eosQueued = true
@@ -445,12 +527,20 @@ class ProcessingAudioSink(
         else -> 0L
     }
 
+    /** Frame suonati più quelli ancora in memoria nell'uscita diretta. */
+    private fun queuedFrames(): Long = when (route) {
+        Route.DirectTrack -> directTrack?.queuedFrames() ?: 0L
+        Route.AAudio -> aaudio?.counters()?.let { it.getOrElse(0) { 0L } + it.getOrElse(1) { 0L } } ?: 0L
+        else -> 0L
+    }
+
     override fun getCurrentPositionUs(sourceEnded: Boolean): Long = when (route) {
         Route.Android -> super.getCurrentPositionUs(sourceEnded)
         Route.UsbExclusive -> outputs.usb.getCurrentPositionUs()
         else -> {
             if (needStart || outRate <= 0) AudioSink.CURRENT_POSITION_NOT_SET
-            else startPtsUs + (playedFrames() - baseFrames).coerceAtLeast(0L) * C.MICROS_PER_SECOND / outRate
+            // all'attacco tra due brani il conto è negativo finché suona la fine del primo
+            else (startPtsUs + (playedFrames() - baseFrames) * C.MICROS_PER_SECOND / outRate).coerceAtLeast(0L)
         }
     }
 
@@ -493,6 +583,7 @@ class ProcessingAudioSink(
         pending = null
         eosQueued = false
         needStart = true
+        trimmer.flush()
         if (active) processor.flush()
         when (route) {
             Route.UsbExclusive -> outputs.usb.flush()
@@ -508,6 +599,8 @@ class ProcessingAudioSink(
         eosQueued = false
         active = false
         needStart = true
+        streamKey = null
+        outFormat = null
         processor.reset()
         closeLocalDirect()
         // la sessione USB resta aperta: il brano successivo la riusa senza rinegoziare il DAC
@@ -773,5 +866,10 @@ class ProcessingAudioSink(
         } catch (e: Exception) {
             AppLog.w("Uscita", "Percorso del segnale non aggiornato", e)
         }
+    }
+
+    private companion object {
+        /** Attesa massima per far finire l'audio in memoria prima di riaprire un'uscita diretta. */
+        const val DRAIN_MS = 700L
     }
 }

@@ -41,14 +41,26 @@ class MenuItem(
     val dimmed: Boolean = false,
     /** Non null = la voce è un interruttore acceso/spento. */
     val toggle: Boolean? = null,
+    /** Brani della voce: tenendola premuta si mettono in coda. */
+    val tracks: (() -> List<Track>)? = null,
+    /** Testo da cui prendere la lettera dello scorrimento veloce. */
+    val letter: String? = null,
     val onClick: () -> Unit = {},
 )
 
 sealed class Screen
 
+enum class SortKind { None, Songs, Albums }
+
+/** Ricerca nella libreria. */
+object SearchScreen : Screen()
+
 class MenuScreen(
     val title: String,
     val cache: Boolean = false,
+    val header: CollectionHeader? = null,
+    /** Scelte di ordinamento nella barra in alto. */
+    val sort: SortKind = SortKind.None,
     val build: AppEnv.() -> List<MenuItem>,
 ) : Screen()
 
@@ -111,6 +123,19 @@ class AppEnv(val app: MLPlayerApp) {
 
     /** Menu ⋮ del brano (Testo, Copertina, Modifica tag). */
     var showTrackMenu by mutableStateOf(false)
+
+    /** Finestra del timer di spegnimento. */
+    var showSleepTimer by mutableStateOf(false)
+
+    /** Voce della libreria tenuta premuta: foglio con le azioni sulla coda. */
+    var queueTarget by mutableStateOf<QueueTarget?>(null)
+
+    var searchQuery by mutableStateOf("")
+
+    fun openSearch() {
+        searchQuery = ""
+        libraryNav.push(SearchScreen)
+    }
 
     /** Brano su cui lavorano le pagine Copertina e Modifica tag. */
     var editTrack by mutableStateOf<Track?>(null)
@@ -262,12 +287,13 @@ class AppEnv(val app: MLPlayerApp) {
         openNowPlaying()
     }
 
-    fun shuffleAll() {
-        val all = library.tracks
-        if (all.isEmpty()) return
-        engine.playQueue(all, (all.indices).random(), shuffle = true)
+    fun shufflePlay(list: List<Track>) {
+        if (list.isEmpty()) return
+        engine.playQueue(list, list.indices.random(), shuffle = true)
         openNowPlaying()
     }
+
+    fun shuffleAll() = shufflePlay(library.tracks)
 
     fun shuffleAlbums() {
         val albums = library.albums

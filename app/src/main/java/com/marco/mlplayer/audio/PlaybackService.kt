@@ -16,8 +16,8 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.marco.mlplayer.MLPlayerApp
 import com.marco.mlplayer.MainActivity
 import com.marco.mlplayer.data.Track
+import com.marco.mlplayer.data.foldText
 import com.marco.mlplayer.util.AppLog
-import java.text.Normalizer
 
 /**
  * Servizio in background: notifica con controlli, riproduzione a schermo spento e
@@ -188,16 +188,13 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun search(query: String): List<Track> {
-        val words = fold(query).split(' ').filter { it.isNotBlank() }
+        val words = foldText(query).split(' ').filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         return app.library.tracks.filter { t ->
-            val hay = fold("${t.title} ${t.artist} ${t.album} ${t.genre}")
+            val hay = foldText("${t.title} ${t.artist} ${t.album} ${t.genre}")
             words.all { it in hay }
         }
     }
-
-    private fun fold(s: String): String =
-        Normalizer.normalize(s.lowercase(), Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").trim()
 
     private fun slice(items: List<MediaItem>, page: Int, pageSize: Int): List<MediaItem> {
         if (pageSize <= 0 || pageSize == Int.MAX_VALUE) return items
